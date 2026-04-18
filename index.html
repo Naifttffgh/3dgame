@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Bean Shooter - Firebase Multiplayer</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #111; touch-action: none; font-family: sans-serif; -webkit-user-select: none; user-select: none; overscroll-behavior: none; }
+        #crosshair { position: absolute; top: 50%; left: 50%; color: lime; font-size: 25px; transform: translate(-50%, -50%); pointer-events: none; display: none; z-index: 50; }
+        #lobby { position: absolute; width: 100%; height: 100%; background: radial-gradient(circle, #222 0%, #000 100%); color: white; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 100; }
+        .box { background: rgba(255, 255, 255, 0.05); padding: 20px; border-radius: 15px; margin: 10px; text-align: center; border: 1px solid #333; }
+        .ctrl-btn { padding: 15px 30px; font-size: 18px; cursor: pointer; background: #333; color: white; border: 2px solid #555; border-radius: 10px; font-weight: bold; }
+        .ctrl-btn.active { background: #007bff; border-color: #00aaff; }
+        #start-btn { margin-top: 30px; padding: 15px 60px; background: #28a745; color: white; border: none; border-radius: 10px; font-size: 24px; font-weight: bold; cursor: pointer; }
+        #mobile-ui { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: none; z-index: 20; pointer-events: none; }
+        #look-zone { position: absolute; top: 0; right: 0; width: 50%; height: 100%; pointer-events: all; z-index: 21; }
+        #joy-base { position: absolute; bottom: 40px; left: 40px; width: 120px; height: 120px; background: rgba(255,255,255,0.1); border-radius: 50%; pointer-events: all; z-index: 25; touch-action: none; }
+        #joy-stick { position: absolute; top: 30px; left: 30px; width: 60px; height: 60px; background: rgba(255,255,255,0.7); border-radius: 50%; pointer-events: none; transition: transform 0.05s linear; }
+        .action-btns { position: absolute; bottom: 40px; right: 40px; display: flex; flex-direction: column; gap: 20px; pointer-events: none; z-index: 25; }
+        .action-btn { width: 80px; height: 80px; background: rgba(255,255,255,0.2); border-radius: 50%; pointer-events: all; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 16px; border: 2px solid white; touch-action: none; transition: transform 0.1s; }
+        #btn-fire { background: rgba(255,0,0,0.6); border-color: #ff4444; }
+    </style>
+</head>
+<body>
+
+    <div id="lobby">
+        <h1 style="color:lime;">BEAN SHOOTER 3D</h1>
+        <div class="box">
+            <h2>اختر نظام التحكم:</h2>
+            <div style="display:flex; gap:10px;">
+                <button class="ctrl-btn active" id="c-pc" onclick="selectControl('pc')">كمبيوتر ⌨️</button>
+                <button class="ctrl-btn" id="c-mobile" onclick="selectControl('mobile')">جوال (لمس) 📱</button>
+            </div>
+        </div>
+        <button id="start-btn" onclick="startGame()">ابدأ اللعب</button>
+    </div>
+
+    <div id="crosshair">+</div>
+    
+    <div id="mobile-ui">
+        <div id="look-zone"></div>
+        <div id="joy-base"><div id="joy-stick"></div></div>
+        <div class="action-btns">
+            <div class="action-btn" id="btn-fire">FIRE</div>
+            <div class="action-btn" id="btn-jump">JUMP</div>
+        </div>
+    </div>
+
+    <script type="importmap"> 
+    { 
+        "imports": { 
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+            "firebase/database": "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js"
+        } 
+    } 
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { initializeApp } from "firebase/app";
+        import { getDatabase, ref, set, onValue, onDisconnect, remove } from "firebase/database";
+
+        // إعدادات Firebase الخاصة بك
+        const firebaseConfig = {
+            apiKey: "AIzaSyCYkQ9CNUTIWLpsfolIKefO4rc1dZP2oBM",
+            authDomain: "d-game-9daee.firebaseapp.com",
+            projectId: "d-game-9daee",
+            storageBucket: "d-game-9daee.firebasestorage.app",
+            messagingSenderId: "622886638052",
+            appId: "1:622886638052:web:af7f96c4cea303214a37f1",
+            measurementId: "G-NQDWK9F4M0"
+        };
+
+        // تشغيل Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+        const myID = "player_" + Math.floor(Math.random() * 100000);
+        const playerRef = ref(db, 'players/' + myID);
+
+        let scene, camera, renderer, player, playerBody, cameraPivot;
+        let moveX = 0, moveZ = 0, keys = {};
+        let velocityY = 0, isGrounded = true;
+        let controlMode = 'pc';
+        let otherPlayers = {};
+
+        window.selectControl = (mode) => {
+            controlMode = mode;
+            document.querySelectorAll('.ctrl-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('c-' + mode).classList.add('active');
+        };
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x222222);
+            
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+            cameraPivot = new THREE.Group();
+            camera.position.set(0, 1.8, 4);
+            cameraPivot.add(camera);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(500,500), new THREE.MeshStandardMaterial({color: 0x555555}));
+            floor.rotation.x = -Math.PI/2;
+            scene.add(floor);
+            scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 2));
+
+            player = new THREE.Group();
+            playerBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 0.8, 4, 16), new THREE.MeshStandardMaterial({color: 0x00ff00}));
+            playerBody.position.y = 0.8;
+            player.add(playerBody, cameraPivot);
+            scene.add(player);
+
+            // الاستماع للاعبين الآخرين
+            onValue(ref(db, 'players/'), (snapshot) => {
+                const data = snapshot.val();
+                if(!data) return;
+                Object.keys(data).forEach(id => {
+                    if(id === myID) return;
+                    if(!otherPlayers[id]) {
+                        const p = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 0.8), new THREE.MeshStandardMaterial({color: 0xff0000}));
+                        scene.add(p);
+                        otherPlayers[id] = p;
+                    }
+                    otherPlayers[id].position.set(data[id].x, data[id].y, data[id].z);
+                    otherPlayers[id].rotation.y = data[id].ry;
+                });
+                Object.keys(otherPlayers).forEach(id => {
+                    if(!data[id]) { scene.remove(otherPlayers[id]); delete otherPlayers[id]; }
+                });
+            });
+
+            animate();
+        }
+
+        window.startGame = function() {
+            document.getElementById('lobby').style.display = 'none';
+            document.getElementById('crosshair').style.display = 'block';
+            
+            if (controlMode === 'pc') {
+                renderer.domElement.requestPointerLock();
+                window.addEventListener('keydown', (e) => keys[e.code] = true);
+                window.addEventListener('keyup', (e) => keys[e.code] = false);
+                window.addEventListener('mousedown', shootLaser);
+                document.addEventListener('mousemove', (e) => {
+                    if(document.pointerLockElement) {
+                        player.rotation.y -= e.movementX * 0.003;
+                        cameraPivot.rotation.x -= e.movementY * 0.003;
+                        cameraPivot.rotation.x = Math.max(-0.8, Math.min(0.8, cameraPivot.rotation.x));
+                    }
+                });
+            } else {
+                document.getElementById('mobile-ui').style.display = 'block';
+                setupMobilePointers();
+            }
+
+            onDisconnect(playerRef).remove();
+            setInterval(() => {
+                set(playerRef, { x: player.position.x, y: player.position.y, z: player.position.z, ry: player.rotation.y });
+            }, 50);
+        };
+
+        function setupMobilePointers() {
+            const joyBase = document.getElementById('joy-base');
+            const joyStick = document.getElementById('joy-stick');
+            let joyPointerId = null;
+
+            joyBase.addEventListener('pointerdown', (e) => {
+                joyPointerId = e.pointerId;
+                joyBase.setPointerCapture(joyPointerId);
+                updateJoy(e);
+            });
+            joyBase.addEventListener('pointermove', (e) => {
+                if(e.pointerId === joyPointerId) updateJoy(e);
+            });
+            const releaseJoy = (e) => {
+                if(e.pointerId === joyPointerId) {
+                    joyPointerId = null;
+                    joyStick.style.transform = 'none';
+                    moveX = 0; moveZ = 0;
+                    joyBase.releasePointerCapture(e.pointerId);
+                }
+            };
+            joyBase.addEventListener('pointerup', releaseJoy);
+            joyBase.addEventListener('pointercancel', releaseJoy);
+
+            function updateJoy(e) {
+                const rect = joyBase.getBoundingClientRect();
+                const cx = rect.left + rect.width/2, cy = rect.top + rect.height/2;
+                let dx = e.clientX - cx, dy = e.clientY - cy;
+                const dist = Math.min(Math.sqrt(dx*dx+dy*dy), 40);
+                const angle = Math.atan2(dy, dx);
+                dx = Math.cos(angle) * dist; dy = Math.sin(angle) * dist;
+                joyStick.style.transform = `translate(${dx}px,${dy}px)`;
+                moveX = dx/40; moveZ = dy/40;
+            }
+
+            const lookZone = document.getElementById('look-zone');
+            let lookPointerId = null;
+            let lastX = 0, lastY = 0;
+
+            lookZone.addEventListener('pointerdown', (e) => {
+                lookPointerId = e.pointerId;
+                lastX = e.clientX; lastY = e.clientY;
+                lookZone.setPointerCapture(lookPointerId);
+            });
+            lookZone.addEventListener('pointermove', (e) => {
+                if(e.pointerId === lookPointerId) {
+                    player.rotation.y -= (e.clientX - lastX) * 0.005;
+                    cameraPivot.rotation.x -= (e.clientY - lastY) * 0.005;
+                    cameraPivot.rotation.x = Math.max(-0.8, Math.min(0.8, cameraPivot.rotation.x));
+                    lastX = e.clientX; lastY = e.clientY;
+                }
+            });
+            const releaseLook = (e) => {
+                if(e.pointerId === lookPointerId) {
+                    lookPointerId = null;
+                    lookZone.releasePointerCapture(e.pointerId);
+                }
+            };
+            lookZone.addEventListener('pointerup', releaseLook);
+            lookZone.addEventListener('pointercancel', releaseLook);
+
+            const btnJump = document.getElementById('btn-jump');
+            const btnFire = document.getElementById('btn-fire');
+            btnJump.addEventListener('pointerdown', (e) => { e.target.style.transform = 'scale(0.85)'; jump(); });
+            btnJump.addEventListener('pointerup', (e) => { e.target.style.transform = 'none'; });
+            btnFire.addEventListener('pointerdown', (e) => { e.target.style.transform = 'scale(0.85)'; shootLaser(); });
+            btnFire.addEventListener('pointerup', (e) => { e.target.style.transform = 'none'; });
+        }
+
+        function jump() { if(isGrounded) { velocityY = 0.18; isGrounded = false; } }
+        
+        function shootLaser() {
+            const laser = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 40), new THREE.MeshBasicMaterial({color:0xff0000}));
+            const dir = new THREE.Vector3(); 
+            camera.getWorldDirection(dir);
+            laser.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), dir);
+            laser.position.copy(player.position).add(new THREE.Vector3(0,1.2,0)).add(dir.multiplyScalar(20));
+            scene.add(laser); 
+            setTimeout(() => scene.remove(laser), 100);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const speed = 0.15;
+            if(controlMode === 'pc') {
+                if(keys['KeyW']) player.translateZ(-speed); if(keys['KeyS']) player.translateZ(speed);
+                if(keys['KeyA']) player.translateX(-speed); if(keys['KeyD']) player.translateX(speed);
+                if(keys['Space']) jump();
+            } else {
+                player.translateZ(moveZ * speed); 
+                player.translateX(moveX * speed);
+            }
+            player.position.y += velocityY;
+            if(player.position.y > 0) { velocityY -= 0.008; isGrounded = false; } 
+            else { player.position.y = 0; velocityY = 0; isGrounded = true; }
+            renderer.render(scene, camera);
+        }
+        
+        init();
+    </script>
+</body>
+</html>
